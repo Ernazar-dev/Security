@@ -1,0 +1,65 @@
+# ── Stage 1: Builder ──────────────────────────────────────────────────────────
+FROM node:20-slim AS builder
+
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --ignore-scripts
+COPY tsconfig.json ./
+COPY src ./src
+RUN npm run build
+
+# ── Stage 2: Nuclei downloader ────────────────────────────────────────────────
+FROM debian:bookworm-slim AS nuclei-downloader
+
+RUN apt-get update && apt-get install -y \
+    wget unzip ca-certificates --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN wget -q https://github.com/projectdiscovery/nuclei/releases/download/v3.3.9/nuclei_3.3.9_linux_amd64.zip -O /tmp/nuclei.zip \
+    && unzip /tmp/nuclei.zip nuclei -d /usr/local/bin/ \
+    && chmod +x /usr/local/bin/nuclei \
+    && rm /tmp/nuclei.zip
+
+# ── Stage 3: Production ────────────────────────────────────────────────────────
+FROM node:20-slim AS production
+
+RUN apt-get update && apt-get install -y \
+    wget curl ca-certificates git \
+    libglib2.0-0 libnss3 libnspr4 \
+    libatk1.0-0 libatk-bridge2.0-0 \
+    libcups2 libdrm2 libxkbcommon0 \
+    libxcomposite1 libxdamage1 libxfixes3 \
+    libxrandr2 libgbm1 libasound2 \
+    libx11-6 libxext6 libxss1 \
+    --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=nuclei-downloader /usr/local/bin/nuclei /usr/local/bin/nuclei
+
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev --ignore-scripts
+
+ENV PLAYWRIGHT_BROWSERS_PATH=/app/.playwright
+RUN npx playwright install chromium --with-deps 2>/dev/null || \
+    npx playwright install chromium
+
+COPY --from=builder /app/dist ./dist
+COPY src/db/migrations ./src/db/migrations
+
+ENV PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=""
+ENV NUCLEI_TEMPLATES_PATH=/app/nuclei-templates
+ENV HOME=/app
+
+RUN /usr/local/bin/nuclei -update-templates -ud /app/nuclei-templates 2>/dev/null || \
+    echo "Nuclei templates will be downloaded at runtime"
+
+# Non-root user
+RUN useradd -r -s /bin/false appuser \
+    && chown -R appuser:appuser /app
+USER appuser
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+  CMD node -e "process.exit(0)"
+
+CMD ["node", "dist/workers/scanWorker.js"]

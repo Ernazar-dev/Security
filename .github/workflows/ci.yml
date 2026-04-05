@@ -1,0 +1,192 @@
+# AI Security Copilot — CI/CD Pipeline
+#
+# Triggers:
+#   - Push to main → test + build
+#   - PR → test + lint
+#   - Tag v* → build + Docker push
+
+name: CI/CD
+
+on:
+  push:
+    branches: [main, develop]
+    tags:     ['v*']
+  pull_request:
+    branches: [main]
+
+env:
+  REGISTRY:   ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+
+  # ─── Backend Tests ────────────────────────────────────────────────────────────
+  test-backend:
+    name: Backend Tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB:       security_copilot_test
+          POSTGRES_USER:     test_user
+          POSTGRES_PASSWORD: test_pass
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node.js 20 sozlash
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Dependencies o'rnatish
+        working-directory: backend
+        run: npm ci
+
+      - name: TypeScript type check
+        working-directory: backend
+        run: npx tsc --noEmit
+
+      - name: Unit testlar
+        working-directory: backend
+        env:
+          NODE_ENV:          test
+          DATABASE_URL:      postgresql://test_user:test_pass@localhost:5432/security_copilot_test
+          REDIS_URL:         redis://localhost:6379
+          JWT_SECRET:        test-secret-minimum-32-characters-for-testing!!
+          ANTHROPIC_API_KEY: test-key-not-real
+        run: npm test -- --testPathPattern="tests/unit" --coverage --coverageReporters=text-summary
+
+      - name: Coverage hisoboti
+        if: always()
+        uses: codecov/codecov-action@v4
+        with:
+          directory: backend/coverage
+          flags: backend
+
+  # ─── Frontend Tests ───────────────────────────────────────────────────────────
+  test-frontend:
+    name: Frontend Lint & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node.js 20 sozlash
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Dependencies o'rnatish
+        working-directory: frontend
+        run: npm ci
+
+      - name: ESLint
+        working-directory: frontend
+        run: npm run lint
+
+      - name: Build tekshiruvi
+        working-directory: frontend
+        env:
+          VITE_API_URL: ''
+        run: npm run build
+
+  # ─── Docker Build ─────────────────────────────────────────────────────────────
+  build-docker:
+    name: Docker Build & Push
+    runs-on: ubuntu-latest
+    needs: [test-backend, test-frontend]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Docker Buildx sozlash
+        uses: docker/setup-buildx-action@v3
+
+      - name: GitHub Container Registry ga kirish
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata (tag va label)
+        id: meta-backend
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/backend
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=ref,event=branch
+            type=sha,prefix=sha-
+
+      - name: Backend image build va push
+        uses: docker/build-push-action@v5
+        with:
+          context:   backend
+          push:      true
+          tags:      ${{ steps.meta-backend.outputs.tags }}
+          labels:    ${{ steps.meta-backend.outputs.labels }}
+          cache-from: type=gha
+          cache-to:   type=gha,mode=max
+
+      - name: Frontend image build va push
+        uses: docker/build-push-action@v5
+        with:
+          context:   frontend
+          push:      true
+          tags:      ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/frontend:${{ github.sha }}
+          labels:    ${{ steps.meta-backend.outputs.labels }}
+          cache-from: type=gha
+          cache-to:   type=gha,mode=max
+
+  # ─── Security Scan (o'z vositamiz bilan) ─────────────────────────────────────
+  security-scan:
+    name: Dependency Security Audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Backend npm audit
+        working-directory: backend
+        run: npm audit --audit-level=high
+        continue-on-error: true  # Audit xato bo'lsa ham pipeline to'xtatmasin
+
+      - name: Frontend npm audit
+        working-directory: frontend
+        run: npm audit --audit-level=high
+        continue-on-error: true
+
+      - name: Secrets tekshiruvi (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true

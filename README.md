@@ -1,0 +1,93 @@
+
+
+
+
+- [Docker Desktop](https://docs.docker.com/get-docker/) — Windows/Mac/Linux
+
+
+```
+ANTHROPIC_API_KEY=sk-ant-...   
+JWT_SECRET=
+```
+
+docker compose up -d
+```
+
+```
+http://localhost
+```
+
+
+---
+
+
+docker compose up -d       
+docker compose down         
+docker compose logs -f      
+docker compose ps           
+
+make up                     
+make logs                   
+make status                 
+make restart                
+```
+
+---
+
+
+
+psql -U postgres -c "CREATE DATABASE security_copilot;"
+
+cd backend
+npm install
+copy .env.example .env    
+npm run db:migrate
+npx playwright install chromium
+
+cd ../frontend
+npm install
+
+cd backend && npm run dev
+
+cd backend && npm run worker
+
+cd frontend && npm run dev
+```
+
+→ http://localhost:5173
+
+---
+
+
+|--------|------|
+| Callback server | 8899 |
+| Proxy sessiyalar | 8100-8200 |
+
+---
+
+## Funksiyalar
+
+- **14 scanner** — XSS, SQLi, SSRF, XXE, Path Traversal, IDOR, CORS va bosqalar
+- **AI ** — Claude Sonnet/Haiku menen  + kod fixi
+
+---
+
+
+```env
+ANTHROPIC_API_KEY=sk-ant-...
+JWT_SECRET=random-64-char-string
+
+JWT_EXPIRES_IN=30d
+DB_PASSWORD=changeme123
+HTTP_PORT=80
+CORS_ORIGIN=http://localhost
+MAX_SCAN_DEPTH=3
+MAX_PAGES_PER_SCAN=50
+```
+
+---
+
+
+```bash
+docker compose exec worker node dist/tools/dvwaTest.js
+```
